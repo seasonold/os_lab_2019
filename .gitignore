@@ -1,0 +1,8 @@
+
+# Object files
+*.o
+
+# Compiled programs
+lab3/src/sequential_min_max
+lab3/src/parallel_min_max
+lab3/src/exec_sequential_min_max

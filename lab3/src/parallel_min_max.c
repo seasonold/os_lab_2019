@@ -1,3 +1,4 @@
+
 #include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
@@ -15,6 +16,40 @@
 #include "find_min_max.h"
 #include "utils.h"
 
+static bool write_all(int fd, const void *buffer, size_t size) {
+  const char *data = buffer;
+  size_t written = 0;
+
+  while (written < size) {
+    ssize_t result = write(fd, data + written, size - written);
+
+    if (result <= 0) {
+      return false;
+    }
+
+    written += (size_t)result;
+  }
+
+  return true;
+}
+
+static bool read_all(int fd, void *buffer, size_t size) {
+  char *data = buffer;
+  size_t received = 0;
+
+  while (received < size) {
+    ssize_t result = read(fd, data + received, size - received);
+
+    if (result <= 0) {
+      return false;
+    }
+
+    received += (size_t)result;
+  }
+
+  return true;
+}
+
 int main(int argc, char **argv) {
   int seed = -1;
   int array_size = -1;
@@ -22,134 +57,306 @@ int main(int argc, char **argv) {
   bool with_files = false;
 
   while (true) {
-    int current_optind = optind ? optind : 1;
-
-    static struct option options[] = {{"seed", required_argument, 0, 0},
-                                      {"array_size", required_argument, 0, 0},
-                                      {"pnum", required_argument, 0, 0},
-                                      {"by_files", no_argument, 0, 'f'},
-                                      {0, 0, 0, 0}};
+    static struct option options[] = {
+        {"seed", required_argument, 0, 0},
+        {"array_size", required_argument, 0, 0},
+        {"pnum", required_argument, 0, 0},
+        {"by_files", no_argument, 0, 'f'},
+        {0, 0, 0, 0}};
 
     int option_index = 0;
     int c = getopt_long(argc, argv, "f", options, &option_index);
 
-    if (c == -1) break;
+    if (c == -1) {
+      break;
+    }
 
     switch (c) {
       case 0:
         switch (option_index) {
           case 0:
             seed = atoi(optarg);
-            // your code here
-            // error handling
-            break;
-          case 1:
-            array_size = atoi(optarg);
-            // your code here
-            // error handling
-            break;
-          case 2:
-            pnum = atoi(optarg);
-            // your code here
-            // error handling
-            break;
-          case 3:
-            with_files = true;
+            if (seed < 0) {
+              fprintf(stderr, "Seed must be non-negative\n");
+              return 1;
+            }
             break;
 
-          defalut:
-            printf("Index %d is out of options\n", option_index);
+          case 1:
+            array_size = atoi(optarg);
+            if (array_size <= 0) {
+              fprintf(stderr, "Array size must be positive\n");
+              return 1;
+            }
+            break;
+
+          case 2:
+            pnum = atoi(optarg);
+            if (pnum <= 0) {
+              fprintf(stderr, "Process number must be positive\n");
+              return 1;
+            }
+            break;
+
+          default:
+            fprintf(stderr, "Unknown option\n");
+            return 1;
         }
         break;
+
       case 'f':
         with_files = true;
         break;
 
       case '?':
-        break;
+        fprintf(stderr, "Unknown argument\n");
+        return 1;
 
       default:
-        printf("getopt returned character code 0%o?\n", c);
+        fprintf(stderr, "getopt error\n");
+        return 1;
     }
   }
 
   if (optind < argc) {
-    printf("Has at least one no option argument\n");
+    fprintf(stderr, "Unexpected argument: %s\n", argv[optind]);
     return 1;
   }
 
-  if (seed == -1 || array_size == -1 || pnum == -1) {
-    printf("Usage: %s --seed \"num\" --array_size \"num\" --pnum \"num\" \n",
-           argv[0]);
+  if (seed < 0 || array_size <= 0 || pnum <= 0) {
+    fprintf(stderr,
+            "Usage: %s --seed NUM --array_size NUM --pnum NUM [--by_files]\n",
+            argv[0]);
     return 1;
   }
 
-  int *array = malloc(sizeof(int) * array_size);
+  int *array = malloc(sizeof(int) * (size_t)array_size);
+
+  if (array == NULL) {
+    perror("malloc");
+    return 1;
+  }
+
   GenerateArray(array, array_size, seed);
-  int active_child_processes = 0;
+
+  int (*pipes)[2] = NULL;
+  pid_t *children = malloc(sizeof(pid_t) * (size_t)pnum);
+
+  if (children == NULL) {
+    perror("malloc");
+    free(array);
+    return 1;
+  }
+
+  if (!with_files) {
+    pipes = malloc(sizeof(int[2]) * (size_t)pnum);
+
+    if (pipes == NULL) {
+      perror("malloc");
+      free(children);
+      free(array);
+      return 1;
+    }
+
+    for (int i = 0; i < pnum; i++) {
+      if (pipe(pipes[i]) == -1) {
+        perror("pipe");
+
+        for (int j = 0; j < i; j++) {
+          close(pipes[j][0]);
+          close(pipes[j][1]);
+        }
+
+        free(pipes);
+        free(children);
+        free(array);
+        return 1;
+      }
+    }
+  }
 
   struct timeval start_time;
   gettimeofday(&start_time, NULL);
 
+  int active_child_processes = 0;
+  pid_t parent_pid = getpid();
+
   for (int i = 0; i < pnum; i++) {
     pid_t child_pid = fork();
-    if (child_pid >= 0) {
-      // successful fork
-      active_child_processes += 1;
-      if (child_pid == 0) {
-        // child process
 
-        // parallel somehow
+    if (child_pid == -1) {
+      perror("fork");
 
-        if (with_files) {
-          // use files here
-        } else {
-          // use pipe here
-        }
-        return 0;
+      for (int j = 0; j < active_child_processes; j++) {
+        waitpid(children[j], NULL, 0);
       }
 
-    } else {
-      printf("Fork failed!\n");
+      if (pipes != NULL) {
+        for (int j = 0; j < pnum; j++) {
+          close(pipes[j][0]);
+          close(pipes[j][1]);
+        }
+      }
+
+      free(pipes);
+      free(children);
+      free(array);
       return 1;
+    }
+
+    if (child_pid == 0) {
+      unsigned int begin =
+          (unsigned int)((long long)array_size * i / pnum);
+
+      unsigned int end =
+          (unsigned int)((long long)array_size * (i + 1) / pnum);
+
+      struct MinMax local_min_max =
+          GetMinMax(array, begin, end);
+
+      if (with_files) {
+        char filename[128];
+
+        snprintf(filename, sizeof(filename),
+                 "/tmp/minmax_%ld_%d.txt",
+                 (long)parent_pid, i);
+
+        FILE *file = fopen(filename, "w");
+
+        if (file == NULL) {
+          perror("fopen");
+          _exit(1);
+        }
+
+        fprintf(file, "%d %d\n",
+                local_min_max.min, local_min_max.max);
+
+        fclose(file);
+
+      } else {
+        for (int j = 0; j < pnum; j++) {
+          close(pipes[j][0]);
+
+          if (j != i) {
+            close(pipes[j][1]);
+          }
+        }
+
+        bool success =
+            write_all(pipes[i][1],
+                      &local_min_max,
+                      sizeof(local_min_max));
+
+        close(pipes[i][1]);
+
+        if (!success) {
+          _exit(1);
+        }
+      }
+
+      _exit(0);
+    }
+
+    children[i] = child_pid;
+    active_child_processes++;
+  }
+
+  if (pipes != NULL) {
+    for (int i = 0; i < pnum; i++) {
+      close(pipes[i][1]);
     }
   }
 
   while (active_child_processes > 0) {
-    // your code here
+    int status;
 
-    active_child_processes -= 1;
+    pid_t result = wait(&status);
+
+    if (result == -1) {
+      perror("wait");
+      break;
+    }
+
+    active_child_processes--;
   }
 
   struct MinMax min_max;
   min_max.min = INT_MAX;
   min_max.max = INT_MIN;
 
+  bool results_ok = true;
+
   for (int i = 0; i < pnum; i++) {
-    int min = INT_MAX;
-    int max = INT_MIN;
+    struct MinMax local_min_max;
 
     if (with_files) {
-      // read from files
+      char filename[128];
+
+      snprintf(filename, sizeof(filename),
+               "/tmp/minmax_%ld_%d.txt",
+               (long)parent_pid, i);
+
+      FILE *file = fopen(filename, "r");
+
+      if (file == NULL) {
+        perror("fopen");
+        results_ok = false;
+        continue;
+      }
+
+      if (fscanf(file, "%d %d",
+                 &local_min_max.min,
+                 &local_min_max.max) != 2) {
+        fprintf(stderr, "Cannot read child result\n");
+        results_ok = false;
+      }
+
+      fclose(file);
+      remove(filename);
+
     } else {
-      // read from pipes
+      if (!read_all(pipes[i][0],
+                    &local_min_max,
+                    sizeof(local_min_max))) {
+        fprintf(stderr, "Cannot read pipe result\n");
+        results_ok = false;
+        close(pipes[i][0]);
+        continue;
+      }
+
+      close(pipes[i][0]);
     }
 
-    if (min < min_max.min) min_max.min = min;
-    if (max > min_max.max) min_max.max = max;
+    if (local_min_max.min < min_max.min) {
+      min_max.min = local_min_max.min;
+    }
+
+    if (local_min_max.max > min_max.max) {
+      min_max.max = local_min_max.max;
+    }
   }
 
   struct timeval finish_time;
   gettimeofday(&finish_time, NULL);
 
-  double elapsed_time = (finish_time.tv_sec - start_time.tv_sec) * 1000.0;
-  elapsed_time += (finish_time.tv_usec - start_time.tv_usec) / 1000.0;
+  double elapsed_time =
+      (finish_time.tv_sec - start_time.tv_sec) * 1000.0;
 
+  elapsed_time +=
+      (finish_time.tv_usec - start_time.tv_usec) / 1000.0;
+
+  free(pipes);
+  free(children);
   free(array);
+
+  if (!results_ok) {
+    fprintf(stderr, "Some child results could not be collected\n");
+    return 1;
+  }
 
   printf("Min: %d\n", min_max.min);
   printf("Max: %d\n", min_max.max);
   printf("Elapsed time: %fms\n", elapsed_time);
-  fflush(NULL);
+
   return 0;
 }
